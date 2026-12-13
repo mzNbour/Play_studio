@@ -1,0 +1,8 @@
+{
+  "name": "Tactical Range 3D — Precision Firearms FPS",
+  "description": "High-detail 3D first-person shooting range featuring authentic mechanical models of the M4 Carbine, AK-74, M11A1, Kar98k, and Glock 17.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
