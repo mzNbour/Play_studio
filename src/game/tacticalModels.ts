@@ -219,12 +219,6 @@ export function createTacticalAssetKit(mats: GunMaterialLibrary): TacticalAssetK
       addFuseAssembly(group, 0.064, 0.028);
     }
 
-    group.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      }
-    });
     return group;
   };
 

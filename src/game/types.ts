@@ -183,6 +183,21 @@ export type StageId =
   | 'ruined_city'
   | 'military_base';
 
+export type GameMode = 'ffa' | 'team';
+export type TeamId = 'red' | 'blue';
+
+export interface PublicRoomListing {
+  roomCode: string;
+  roomName: string;
+  hostName: string;
+  stageId: StageId;
+  gameMode: GameMode;
+  playerCount: number;
+  maxPlayers: number;
+  scoreLimit: number;
+  updatedAt: number;
+}
+
 export interface SpawnPoint {
   x: number;
   y: number;
@@ -194,6 +209,7 @@ export interface PlayerMatchState {
   id: string;
   name: string;
   color: string;
+  team: TeamId | null;
   isHost: boolean;
   kills: number;
   deaths: number;
@@ -224,6 +240,10 @@ export interface KillFeedEntry {
 
 export interface RoomSnapshot {
   roomCode: string;
+  roomName: string;
+  gameMode: GameMode;
+  teamScores: { red: number; blue: number };
+  winnerTeam: TeamId | null;
   isHost: boolean;
   localPlayerId: string;
   stageId: StageId;

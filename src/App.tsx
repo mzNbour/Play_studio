@@ -17,6 +17,7 @@ import {
 import { MultiplayerClient, normalizeRoomCode } from './game/network';
 import type {
   AttachmentSlot,
+  GameMode,
   GripId,
   HudSnapshot,
   MagId,
@@ -191,7 +192,13 @@ export default function App() {
   );
 
   const handleCreateRoom = useCallback(
-    async (opts: { stageId: StageId; maxPlayers: number; scoreLimit: number }) => {
+    async (opts: {
+      roomName: string;
+      gameMode: GameMode;
+      stageId: StageId;
+      maxPlayers: number;
+      scoreLimit: number;
+    }) => {
       if (connecting) return;
       setConnecting(true);
       setLobbyError(null);
@@ -199,6 +206,8 @@ export default function App() {
         mpClientRef.current?.dispose();
         const client = await MultiplayerClient.createRoom({
           username,
+          roomName: opts.roomName,
+          gameMode: opts.gameMode,
           stageId: opts.stageId,
           maxPlayers: opts.maxPlayers,
           scoreLimit: opts.scoreLimit,
@@ -263,6 +272,10 @@ export default function App() {
     engineRef.current?.setViewMode('fps');
     engineRef.current?.lockPointer(mobileControlsEnabled);
   }, [mobileControlsEnabled]);
+
+  const handleSwitchTeam = useCallback(() => {
+    mpClientRef.current?.sendSwitchTeam();
+  }, []);
 
   const handleReturnToArmory = useCallback(() => {
     setEditingLayout(false);
@@ -452,6 +465,7 @@ export default function App() {
           onEnterRange={handleEnterRange}
           onLeaveRoom={hud.room ? handleLeaveRoom : undefined}
           onOpenLobby={!hud.room ? () => setShowLobby(true) : undefined}
+          onSwitchTeam={hud.room?.gameMode === 'team' ? handleSwitchTeam : undefined}
           mobileControlsEnabled={mobileControlsEnabled}
           onToggleMobileControls={handleToggleMobileControls}
           onOpenHudCustomizer={handleOpenHudCustomizer}

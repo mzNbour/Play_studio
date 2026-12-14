@@ -58,6 +58,7 @@ interface ArmoryMenuProps {
   onEnterRange: () => void;
   onLeaveRoom?: () => void;
   onOpenLobby?: () => void;
+  onSwitchTeam?: () => void;
   mobileControlsEnabled: boolean;
   onToggleMobileControls: () => void;
   onOpenHudCustomizer: () => void;
@@ -185,6 +186,7 @@ export function ArmoryMenu({
   onEnterRange,
   onLeaveRoom,
   onOpenLobby,
+  onSwitchTeam,
   mobileControlsEnabled,
   onToggleMobileControls,
   onOpenHudCustomizer,
@@ -297,10 +299,21 @@ export function ArmoryMenu({
           {hud.room ? (
             <div className="flex flex-col gap-1.5 pb-1.5 border-b border-white/10">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-mono-tabular text-xs font-extrabold tracking-widest text-[#4fd1c5]">
-                  ROOM {hud.room.roomCode}
-                </span>
-                <div className="flex items-center gap-1">
+                <div className="min-w-0 flex items-center gap-1.5">
+                  <span className="text-xs font-extrabold text-white truncate max-w-[110px]">
+                    {hud.room.roomName}
+                  </span>
+                  <span
+                    className={`shrink-0 px-1.5 py-0.5 rounded text-[9px] font-extrabold ${
+                      hud.room.gameMode === 'team'
+                        ? 'bg-gradient-to-r from-rose-500/85 to-blue-500/85 text-white'
+                        : 'bg-[#4fd1c5]/20 text-[#4fd1c5]'
+                    }`}
+                  >
+                    {hud.room.gameMode === 'team' ? 'チーム戦' : '個人戦'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     {...makeTapProps(handleCopyInvite)}
@@ -309,12 +322,12 @@ export function ArmoryMenu({
                     {copiedInvite ? (
                       <>
                         <Check className="w-3 h-3 text-emerald-400" />
-                        <span className="text-emerald-300">コピー完了</span>
+                        <span className="text-emerald-300">完了</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-3 h-3 text-[#4fd1c5]" />
-                        <span>招待URL</span>
+                        <span>招待</span>
                       </>
                     )}
                   </button>
@@ -330,6 +343,36 @@ export function ArmoryMenu({
                   )}
                 </div>
               </div>
+
+              {hud.room.gameMode === 'team' && (
+                <div className="flex items-center justify-between gap-1.5 bg-[#120e1c] border border-white/10 rounded-md px-2 py-1">
+                  {(() => {
+                    const me = hud.room.players.find((pl) => pl.id === hud.room?.localPlayerId);
+                    const isRed = me?.team === 'red';
+                    return (
+                      <>
+                        <span
+                          className={`text-[10px] font-extrabold ${
+                            isRed ? 'text-rose-400' : 'text-blue-400'
+                          }`}
+                        >
+                          自チーム: {isRed ? 'RED TEAM' : 'BLUE TEAM'}
+                        </span>
+                        {onSwitchTeam && (
+                          <button
+                            type="button"
+                            {...makeTapProps(onSwitchTeam)}
+                            className="touch-manipulation px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] font-bold text-slate-200 cursor-pointer"
+                          >
+                            チーム切替
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+
               <div className="flex items-center gap-1.5 text-[10px] text-slate-300 flex-wrap">
                 <Users className="w-3 h-3 text-amber-400 shrink-0" />
                 <span>

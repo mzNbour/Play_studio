@@ -14,7 +14,7 @@ import { createGunMaterialLibrary, type GunMaterialLibrary } from './materials';
 import { createMilitaryBaseStage } from './militaryBaseStage';
 import { createFlatRangeStage, type RangeStage } from './rangeStage';
 import type { HitFeedbackEvent, MultiplayerClient, RemoteShotEvent } from './network';
-import { RemotePlayerAvatar } from './remotePlayer';
+import { RemotePlayerAvatar, type TeamRelation } from './remotePlayer';
 import { createRuinedCityStage } from './ruinedCityStage';
 import { createUrbanStage } from './urbanStage';
 import type {
@@ -27,6 +27,7 @@ import type {
   MagId,
   MuzzleId,
   OpticId,
+  PlayerMatchState,
   RoomSnapshot,
   SkinId,
   SpawnPoint,
@@ -93,20 +94,22 @@ interface ThrownTactical {
 interface BlastFlashVfx {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
-  light: THREE.PointLight;
+  light: THREE.PointLight | null;
   life: number;
   maxLife: number;
   maxScale: number;
+  maxLightIntensity: number;
 }
 
 interface SmokePuffVfx {
-  mesh: THREE.Mesh;
-  mat: THREE.MeshLambertMaterial;
+  sprite: THREE.Sprite;
+  mat: THREE.SpriteMaterial;
   vel: THREE.Vector3;
   age: number;
   maxAge: number;
   startScale: number;
   peakScale: number;
+  rotSpeed: number;
 }
 
 interface SmokeCloudVolume {
@@ -114,6 +117,37 @@ interface SmokeCloudVolume {
   life: number;
   maxLife: number;
   radius: number;
+}
+
+function createSoftSmokeTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  const lobes: Array<[number, number, number, number]> = [
+    [64, 64, 56, 0.72],
+    [48, 56, 38, 0.45],
+    [80, 58, 36, 0.45],
+    [58, 80, 36, 0.4],
+    [72, 46, 32, 0.35],
+  ];
+  for (const [cx, cy, r, alpha] of lobes) {
+    const grad = ctx.createRadialGradient(cx, cy, r * 0.08, cx, cy, r);
+    grad.addColorStop(0, `rgba(242, 246, 250, ${alpha})`);
+    grad.addColorStop(0.55, `rgba(225, 232, 240, ${alpha * 0.55})`);
+    grad.addColorStop(1, 'rgba(215, 224, 235, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 const _vecA = new THREE.Vector3();
@@ -350,6 +384,15 @@ export class FPSEngine {
   private blastFlashes: BlastFlashVfx[] = [];
   private smokePuffs: SmokePuffVfx[] = [];
   private smokeClouds: SmokeCloudVolume[] = [];
+  private blastLightPool: THREE.PointLight[] = [];
+  private blastFlashPool: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial }> = [];
+  private smokeSpritePool: Array<{ sprite: THREE.Sprite; mat: THREE.SpriteMaterial }> = [];
+  private sparkPool: THREE.Mesh[] = [];
+  private projectileMeshPools: Record<TacticalId, THREE.Group[]> = {
+    frag: [],
+    smoke: [],
+    flash: [],
+  };
   private raycaster = new THREE.Raycaster();
 
   // Shared VFX geometries/materials
@@ -363,7 +406,7 @@ export class FPSEngine {
   private sparkGeo: THREE.BoxGeometry;
   private sparkMat: THREE.MeshBasicMaterial;
   private blastSphereGeo: THREE.SphereGeometry;
-  private smokePuffGeo: THREE.IcosahedronGeometry;
+  private smokeSpriteTex: THREE.CanvasTexture;
 
   // Stats
   private shotsFired = 0;
@@ -413,7 +456,10 @@ export class FPSEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.16;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    this.renderer.setPixelRatio(
+      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, isCoarsePointer ? 1.5 : 2)
+    );
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight
@@ -606,8 +652,64 @@ export class FPSEngine {
       color: 0xfbbf24,
       blending: THREE.AdditiveBlending,
     });
-    this.blastSphereGeo = new THREE.SphereGeometry(1, 14, 10);
-    this.smokePuffGeo = new THREE.IcosahedronGeometry(1, 2);
+    this.blastSphereGeo = new THREE.SphereGeometry(1, 12, 8);
+    this.smokeSpriteTex = createSoftSmokeTexture();
+
+    // Pre-allocated PointLight pool (fixed light count prevents WebGL shader recompilation stalls)
+    for (let i = 0; i < 2; i++) {
+      const l = new THREE.PointLight(0xff7b29, 0, 18, 1.6);
+      this.scene.add(l);
+      this.blastLightPool.push(l);
+    }
+
+    // Pre-allocated blast spheres
+    for (let i = 0; i < 4; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xff8a2b,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.blastSphereGeo, mat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.blastFlashPool.push({ mesh, mat });
+    }
+
+    // Pre-allocated soft smoke sprite pool (max 45 simultaneous puffs, zero runtime GC/shader stalls)
+    for (let i = 0; i < 45; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.smokeSpriteTex,
+        color: i % 3 === 0 ? 0xd9e1e8 : i % 3 === 1 ? 0xc7d0da : 0xb8c3ce,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        fog: true,
+      });
+      const sprite = new THREE.Sprite(mat);
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.smokeSpritePool.push({ sprite, mat });
+    }
+
+    // Pre-allocated spark particle pool
+    for (let i = 0; i < 64; i++) {
+      const spark = new THREE.Mesh(this.sparkGeo, this.sparkMat);
+      spark.visible = false;
+      this.scene.add(spark);
+      this.sparkPool.push(spark);
+    }
+
+    // Pre-allocated projectile canister pools
+    for (const tid of TACTICAL_ORDER) {
+      for (let i = 0; i < 4; i++) {
+        const proj = this.tacticalKit.createProjectileMesh(tid);
+        proj.visible = false;
+        this.scene.add(proj);
+        this.projectileMeshPools[tid].push(proj);
+      }
+    }
 
     // 11. PointerLockControls
     this.controls = new PointerLockControls(this.camera, this.renderer.domElement);
@@ -632,7 +734,23 @@ export class FPSEngine {
     this.bindEvents();
 
     if (!this.isSoftwareGl) {
+      // Briefly make one of each pooled VFX/projectile visible so WebGL compiles their shaders at boot
+      const warmupTargets: THREE.Object3D[] = [
+        this.blastFlashPool[0].mesh,
+        this.smokeSpritePool[0].sprite,
+        this.sparkPool[0],
+        this.projectileMeshPools.frag[0],
+        this.projectileMeshPools.smoke[0],
+        this.projectileMeshPools.flash[0],
+      ];
+      for (const obj of warmupTargets) {
+        obj.position.set(0, -100, 0);
+        obj.visible = true;
+      }
       this.renderer.compile(this.scene, this.camera);
+      for (const obj of warmupTargets) {
+        obj.visible = false;
+      }
     }
 
     this.emitHud(true);
@@ -680,6 +798,22 @@ export class FPSEngine {
     }
   }
 
+  private isTeammate(playerId: string): boolean {
+    if (!this.roomSnapshot || this.roomSnapshot.gameMode !== 'team') return false;
+    const local = this.roomSnapshot.players.find(
+      (pl) => pl.id === this.roomSnapshot?.localPlayerId
+    );
+    const other = this.roomSnapshot.players.find((pl) => pl.id === playerId);
+    return Boolean(local?.team && other?.team && local.team === other.team);
+  }
+
+  private getTeamRelation(p: PlayerMatchState, localTeam: string | null): TeamRelation {
+    if (!this.roomSnapshot || this.roomSnapshot.gameMode !== 'team' || !p.team || !localTeam) {
+      return null;
+    }
+    return p.team === localTeam ? 'ally' : 'enemy';
+  }
+
   public applyRoomSnapshot(snapshot: RoomSnapshot | null): void {
     this.roomSnapshot = snapshot;
     this.syncTargetsVisibility();
@@ -692,6 +826,9 @@ export class FPSEngine {
     if (snapshot.stageId !== this.stageId) {
       this.setStage(snapshot.stageId);
     }
+
+    const localPlayer = snapshot.players.find((pl) => pl.id === snapshot.localPlayerId);
+    const localTeam = localPlayer?.team ?? null;
 
     const activeIds = new Set<string>();
     for (const p of snapshot.players) {
@@ -707,12 +844,13 @@ export class FPSEngine {
         continue;
       }
 
+      const relation = this.getTeamRelation(p, localTeam);
       activeIds.add(p.id);
       const existing = this.remoteAvatars.get(p.id);
       if (existing) {
-        existing.applyState(p, false);
+        existing.applyState(p, false, relation);
       } else {
-        const avatar = new RemotePlayerAvatar(p);
+        const avatar = new RemotePlayerAvatar(p, relation);
         this.remoteAvatars.set(p.id, avatar);
         this.remotePlayersGroup.add(avatar.root);
       }
@@ -2074,8 +2212,8 @@ export class FPSEngine {
       (1 - adsFactor) * this.spreadBoost * 0.35;
 
     const remoteHitMeshes: THREE.Object3D[] = [];
-    for (const avatar of this.remoteAvatars.values()) {
-      if (avatar.root.visible) {
+    for (const [pid, avatar] of this.remoteAvatars.entries()) {
+      if (avatar.root.visible && !this.isTeammate(pid)) {
         remoteHitMeshes.push(...avatar.hitMeshes);
       }
     }
@@ -2189,10 +2327,22 @@ export class FPSEngine {
     }
   }
 
+  private spawnPooledSpark(pos: THREE.Vector3, vel: THREE.Vector3, life: number): void {
+    let spark = this.sparkPool.pop();
+    if (!spark) {
+      const oldest = this.particles.shift();
+      if (!oldest) return;
+      spark = oldest.mesh;
+    }
+    spark.position.copy(pos);
+    spark.scale.setScalar(1);
+    spark.visible = true;
+    this.particles.push({ mesh: spark, vel, life });
+  }
+
   private spawnImpactSparks(point: THREE.Vector3, normal: THREE.Vector3): void {
     for (let i = 0; i < 4; i++) {
-      const spark = new THREE.Mesh(this.sparkGeo, this.sparkMat);
-      spark.position.copy(point).addScaledVector(normal, 0.02);
+      const pos = _vecC.copy(point).addScaledVector(normal, 0.02);
       const vel = normal
         .clone()
         .multiplyScalar(1.5 + Math.random() * 2.5)
@@ -2203,8 +2353,7 @@ export class FPSEngine {
             (Math.random() - 0.5) * 3
           )
         );
-      this.scene.add(spark);
-      this.particles.push({ mesh: spark, vel, life: 0.24 + Math.random() * 0.14 });
+      this.spawnPooledSpark(pos, vel, 0.24 + Math.random() * 0.14);
     }
   }
 
@@ -3327,10 +3476,14 @@ export class FPSEngine {
     velocity: THREE.Vector3,
     isLocal: boolean
   ): void {
-    const mesh = this.tacticalKit.createProjectileMesh(id);
+    let mesh = this.projectileMeshPools[id].pop();
+    if (!mesh) {
+      mesh = this.tacticalKit.createProjectileMesh(id);
+      this.scene.add(mesh);
+    }
     mesh.position.copy(origin);
     mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-    this.scene.add(mesh);
+    mesh.visible = true;
 
     this.thrownTacticals.push({
       id,
@@ -3347,6 +3500,59 @@ export class FPSEngine {
     });
   }
 
+  private acquireBlastLight(pos: THREE.Vector3, colorHex: number, intensity: number): THREE.PointLight | null {
+    let best: THREE.PointLight | null = null;
+    let lowest = Infinity;
+    for (const l of this.blastLightPool) {
+      if (l.intensity <= 0.01) {
+        best = l;
+        break;
+      }
+      if (l.intensity < lowest) {
+        lowest = l.intensity;
+        best = l;
+      }
+    }
+    if (best) {
+      best.color.setHex(colorHex);
+      best.position.copy(pos);
+      best.intensity = intensity;
+    }
+    return best;
+  }
+
+  private spawnBlastFlash(
+    pos: THREE.Vector3,
+    colorHex: number,
+    life: number,
+    maxScale: number,
+    lightIntensity: number
+  ): void {
+    let slot = this.blastFlashPool.pop();
+    if (!slot) {
+      const oldest = this.blastFlashes.shift();
+      if (!oldest) return;
+      if (oldest.light) oldest.light.intensity = 0;
+      slot = { mesh: oldest.mesh, mat: oldest.mat };
+    }
+    slot.mat.color.setHex(colorHex);
+    slot.mat.opacity = 0.92;
+    slot.mesh.position.copy(pos).addScaledVector(_up, 0.15);
+    slot.mesh.scale.setScalar(0.32);
+    slot.mesh.visible = true;
+
+    const light = this.acquireBlastLight(slot.mesh.position, colorHex, lightIntensity);
+    this.blastFlashes.push({
+      mesh: slot.mesh,
+      mat: slot.mat,
+      light,
+      life,
+      maxLife: life,
+      maxScale,
+      maxLightIntensity: lightIntensity,
+    });
+  }
+
   private detonateTactical(id: TacticalId, pos: THREE.Vector3, isLocal: boolean): void {
     const distToCam = pos.distanceTo(this.camera.position);
 
@@ -3356,36 +3562,11 @@ export class FPSEngine {
         this.explosionShake = Math.max(this.explosionShake, Math.min(1.0, (18 - distToCam) / 14));
       }
 
-      // Fireball sphere + blast light
-      const flashMat = new THREE.MeshBasicMaterial({
-        color: 0xff8a2b,
-        transparent: true,
-        opacity: 0.92,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const flashMesh = new THREE.Mesh(this.blastSphereGeo, flashMat);
-      flashMesh.position.copy(pos).addScaledVector(_up, 0.15);
-      flashMesh.scale.setScalar(0.35);
-      this.scene.add(flashMesh);
+      this.spawnBlastFlash(pos, 0xff8a2b, 0.36, 3.3, 15);
 
-      const light = new THREE.PointLight(0xff7b29, 15, 16, 1.8);
-      light.position.copy(flashMesh.position);
-      this.scene.add(light);
-
-      this.blastFlashes.push({
-        mesh: flashMesh,
-        mat: flashMat,
-        light,
-        life: 0.36,
-        maxLife: 0.36,
-        maxScale: 3.3,
-      });
-
-      // Shrapnel sparks
-      for (let i = 0; i < 22; i++) {
-        const spark = new THREE.Mesh(this.sparkGeo, this.sparkMat);
-        spark.position.copy(pos).addScaledVector(_up, 0.15);
+      // Pooled shrapnel sparks (zero allocations)
+      for (let i = 0; i < 14; i++) {
+        const sparkPos = _vecC.copy(pos).addScaledVector(_up, 0.15);
         const speed = 5 + Math.random() * 11;
         const theta = Math.random() * Math.PI * 2;
         const elev = 0.2 + Math.random() * 1.1;
@@ -3394,8 +3575,7 @@ export class FPSEngine {
           Math.sin(elev) * speed + 2.5,
           Math.sin(theta) * Math.cos(elev) * speed
         );
-        this.scene.add(spark);
-        this.particles.push({ mesh: spark, vel, life: 0.32 + Math.random() * 0.25 });
+        this.spawnPooledSpark(sparkPos, vel, 0.32 + Math.random() * 0.25);
       }
 
       if (isLocal) {
@@ -3423,9 +3603,9 @@ export class FPSEngine {
           }
         }
 
-        // Multiplayer: blast damage with cover raycast check
+        // Multiplayer: blast damage with cover raycast check & friendly-fire skip
         for (const [targetId, avatar] of this.remoteAvatars.entries()) {
-          if (!avatar.root.visible) continue;
+          if (!avatar.root.visible || this.isTeammate(targetId)) continue;
           _vecA.set(avatar.root.position.x, avatar.root.position.y + 1.0, avatar.root.position.z);
           const dist = pos.distanceTo(_vecA);
           if (dist > radius) continue;
@@ -3461,41 +3641,42 @@ export class FPSEngine {
         radius: TACTICALS.smoke.radius,
       });
 
-      const puffColors = [0xd6dee6, 0xc4cdd6, 0xb6c0ca];
-      for (let i = 0; i < 16; i++) {
-        const mat = new THREE.MeshLambertMaterial({
-          color: puffColors[i % puffColors.length],
-          transparent: true,
-          opacity: 0.88,
-          depthWrite: false,
-        });
-        const mesh = new THREE.Mesh(this.smokePuffGeo, mat);
-        const angle = (i / 16) * Math.PI * 2 + Math.random() * 0.4;
-        const spreadR = i === 0 ? 0 : 0.7 + Math.random() * 2.4;
-        const hOff = 0.45 + Math.random() * 2.3;
-        mesh.position.set(
+      const puffCount = 9;
+      for (let i = 0; i < puffCount; i++) {
+        let slot = this.smokeSpritePool.pop();
+        if (!slot) {
+          const oldest = this.smokePuffs.shift();
+          if (!oldest) break;
+          slot = { sprite: oldest.sprite, mat: oldest.mat };
+        }
+        const angle = (i / puffCount) * Math.PI * 2 + Math.random() * 0.4;
+        const spreadR = i === 0 ? 0 : 0.75 + Math.random() * 2.1;
+        const hOff = 0.85 + Math.random() * 1.95;
+        slot.sprite.position.set(
           pos.x + Math.cos(angle) * spreadR,
           pos.y + hOff,
           pos.z + Math.sin(angle) * spreadR
         );
-        mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-        const startScale = 0.35;
-        const peakScale = 1.65 + Math.random() * 1.15;
-        mesh.scale.setScalar(startScale);
-        this.scene.add(mesh);
+        const startScale = 0.85;
+        const peakScale = 3.5 + Math.random() * 1.4;
+        slot.sprite.scale.setScalar(startScale);
+        slot.mat.opacity = 0.25;
+        slot.mat.rotation = Math.random() * Math.PI * 2;
+        slot.sprite.visible = true;
 
         this.smokePuffs.push({
-          mesh,
-          mat,
+          sprite: slot.sprite,
+          mat: slot.mat,
           vel: new THREE.Vector3(
-            Math.cos(angle) * (0.28 + Math.random() * 0.25),
-            0.14 + Math.random() * 0.16,
-            Math.sin(angle) * (0.28 + Math.random() * 0.25)
+            Math.cos(angle) * (0.24 + Math.random() * 0.22),
+            0.12 + Math.random() * 0.14,
+            Math.sin(angle) * (0.24 + Math.random() * 0.22)
           ),
           age: 0,
-          maxAge: duration * (0.9 + Math.random() * 0.16),
+          maxAge: duration * (0.9 + Math.random() * 0.14),
           startScale,
           peakScale,
+          rotSpeed: (Math.random() - 0.5) * 0.36,
         });
       }
       return;
@@ -3538,48 +3719,27 @@ export class FPSEngine {
       this.emitHud(true);
     }
 
-    const stunMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.96,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const stunMesh = new THREE.Mesh(this.blastSphereGeo, stunMat);
-    stunMesh.position.copy(pos).addScaledVector(_up, 0.15);
-    stunMesh.scale.setScalar(0.3);
-    this.scene.add(stunMesh);
-
-    const stunLight = new THREE.PointLight(0xeef6ff, 20, 22, 1.5);
-    stunLight.position.copy(stunMesh.position);
-    this.scene.add(stunLight);
-
-    this.blastFlashes.push({
-      mesh: stunMesh,
-      mat: stunMat,
-      light: stunLight,
-      life: 0.22,
-      maxLife: 0.22,
-      maxScale: 2.2,
-    });
+    this.spawnBlastFlash(pos, 0xffffff, 0.22, 2.2, 20);
   }
 
   private clearTacticalEffects(): void {
     for (const p of this.thrownTacticals) {
-      this.scene.remove(p.mesh);
+      p.mesh.visible = false;
+      this.projectileMeshPools[p.id].push(p.mesh);
     }
     this.thrownTacticals.length = 0;
 
     for (const b of this.blastFlashes) {
-      this.scene.remove(b.mesh);
-      this.scene.remove(b.light);
-      b.mat.dispose();
+      b.mesh.visible = false;
+      if (b.light) b.light.intensity = 0;
+      this.blastFlashPool.push({ mesh: b.mesh, mat: b.mat });
     }
     this.blastFlashes.length = 0;
 
     for (const s of this.smokePuffs) {
-      this.scene.remove(s.mesh);
-      s.mat.dispose();
+      s.sprite.visible = false;
+      s.mat.opacity = 0;
+      this.smokeSpritePool.push({ sprite: s.sprite, mat: s.mat });
     }
     this.smokePuffs.length = 0;
     this.smokeClouds.length = 0;
@@ -3597,7 +3757,8 @@ export class FPSEngine {
       t.fuse -= dt;
       if (t.fuse <= 0) {
         const detPos = t.mesh.position.clone();
-        this.scene.remove(t.mesh);
+        t.mesh.visible = false;
+        this.projectileMeshPools[t.id].push(t.mesh);
         this.thrownTacticals.splice(i, 1);
         this.detonateTactical(t.id, detPos, t.isLocal);
         continue;
@@ -3702,38 +3863,41 @@ export class FPSEngine {
       const b = this.blastFlashes[i];
       b.life -= dt;
       if (b.life <= 0) {
-        this.scene.remove(b.mesh);
-        this.scene.remove(b.light);
-        b.mat.dispose();
+        b.mesh.visible = false;
+        if (b.light) b.light.intensity = 0;
+        this.blastFlashPool.push({ mesh: b.mesh, mat: b.mat });
         this.blastFlashes.splice(i, 1);
         continue;
       }
       const prog = 1 - b.life / b.maxLife;
-      b.mesh.scale.setScalar(THREE.MathUtils.lerp(0.35, b.maxScale, prog));
+      b.mesh.scale.setScalar(THREE.MathUtils.lerp(0.32, b.maxScale, prog));
       b.mat.opacity = Math.max(0, (1 - prog) * 0.92);
-      b.light.intensity = (1 - prog) * 16;
+      if (b.light) {
+        b.light.intensity = (1 - prog) * b.maxLightIntensity;
+      }
     }
 
     for (let i = this.smokePuffs.length - 1; i >= 0; i--) {
       const s = this.smokePuffs[i];
       s.age += dt;
       if (s.age >= s.maxAge) {
-        this.scene.remove(s.mesh);
-        s.mat.dispose();
+        s.sprite.visible = false;
+        s.mat.opacity = 0;
+        this.smokeSpritePool.push({ sprite: s.sprite, mat: s.mat });
         this.smokePuffs.splice(i, 1);
         continue;
       }
       const expandT = Math.min(1, s.age / 1.35);
       const easeOut = 1 - Math.pow(1 - expandT, 3);
-      s.mesh.position.addScaledVector(s.vel, dt * (1 - expandT * 0.72));
-      s.mesh.rotation.y += dt * 0.22;
-      s.mesh.scale.setScalar(THREE.MathUtils.lerp(s.startScale, s.peakScale, easeOut));
+      s.sprite.position.addScaledVector(s.vel, dt * (1 - expandT * 0.72));
+      s.mat.rotation += dt * s.rotSpeed;
+      s.sprite.scale.setScalar(THREE.MathUtils.lerp(s.startScale, s.peakScale, easeOut));
 
       const remaining = s.maxAge - s.age;
       if (remaining < 2.2) {
-        s.mat.opacity = Math.max(0, (remaining / 2.2) * 0.86);
+        s.mat.opacity = Math.max(0, (remaining / 2.2) * 0.84);
       } else {
-        s.mat.opacity = Math.min(0.86, 0.25 + expandT * 0.65);
+        s.mat.opacity = Math.min(0.84, 0.25 + expandT * 0.62);
       }
     }
 
@@ -3811,7 +3975,8 @@ export class FPSEngine {
       const p = this.particles[i];
       p.life -= dt;
       if (p.life <= 0) {
-        this.scene.remove(p.mesh);
+        p.mesh.visible = false;
+        this.sparkPool.push(p.mesh);
         this.particles.splice(i, 1);
         continue;
       }
@@ -3993,7 +4158,9 @@ export class FPSEngine {
     this.sparkGeo.dispose();
     this.sparkMat.dispose();
     this.blastSphereGeo.dispose();
-    this.smokePuffGeo.dispose();
+    this.smokeSpriteTex.dispose();
+    for (const b of this.blastFlashPool) b.mat.dispose();
+    for (const s of this.smokeSpritePool) s.mat.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

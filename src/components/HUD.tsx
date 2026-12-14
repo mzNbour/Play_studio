@@ -101,7 +101,7 @@ export function HUD({
 
   const room = hud.room;
   const sortedPlayers = room
-    ? [...room.players].sort((a, b) => b.kills - b.kills || a.deaths - b.deaths)
+    ? [...room.players].sort((a, b) => b.kills - a.kills || a.deaths - b.deaths)
     : [];
 
   const weaponBarPlacement = hudLayout.weaponBar;
@@ -200,13 +200,30 @@ export function HUD({
       {/* Multiplayer Combat HUD Elements (only visible inside a multiplayer room) */}
       {room && (
         <>
-          {/* Top-Right Compact FFA Leaderboard + Killfeed */}
-          <div className="pointer-events-none fixed top-2 right-2 sm:top-4 sm:right-4 z-10 flex flex-col items-end gap-1 w-40 sm:w-60">
-            <div className="w-full bg-zinc-950/80 border border-white/12 rounded-lg p-2.5">
-              <div className="flex items-center justify-between text-[10px] font-mono-tabular text-slate-400 pb-1.5 mb-1.5 border-b border-white/10">
-                <span className="font-bold text-[#4fd1c5]">ROOM {room.roomCode}</span>
-                <span>{room.scoreLimit > 0 ? `目標 ${room.scoreLimit}キル` : 'FFA 無制限'}</span>
+          {/* Top-Right Compact Scoreboard + Killfeed */}
+          <div className="pointer-events-none fixed top-2 right-2 sm:top-4 sm:right-4 z-10 flex flex-col items-end gap-1 w-44 sm:w-64">
+            <div className="w-full bg-zinc-950/82 border border-white/12 rounded-lg p-2.5">
+              <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono-tabular text-slate-400 pb-1.5 mb-1.5 border-b border-white/10">
+                <span className="font-bold text-[#4fd1c5] truncate">{room.roomName}</span>
+                <span className="shrink-0">
+                  {room.scoreLimit > 0 ? `目標 ${room.scoreLimit}` : room.gameMode === 'team' ? 'TEAM' : 'FFA'}
+                </span>
               </div>
+
+              {room.gameMode === 'team' && (
+                <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5 mb-2 bg-black/40 border border-white/10 rounded-md px-2 py-1">
+                  <div className="flex items-center justify-between text-xs font-extrabold text-rose-400">
+                    <span className="text-[10px]">RED</span>
+                    <span className="font-mono-tabular text-sm">{room.teamScores.red}</span>
+                  </div>
+                  <span className="text-[10px] font-mono-tabular text-slate-500">VS</span>
+                  <div className="flex items-center justify-between text-xs font-extrabold text-blue-400">
+                    <span className="font-mono-tabular text-sm">{room.teamScores.blue}</span>
+                    <span className="text-[10px]">BLUE</span>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-col gap-1">
                 {sortedPlayers.map((p) => {
                   const isMe = p.id === room.localPlayerId;
@@ -315,9 +332,24 @@ export function HUD({
                   <Trophy className="w-5 h-5" />
                   <span>MATCH COMPLETE</span>
                 </div>
-                <h2 className="mt-1.5 font-display text-3xl font-extrabold text-white">
+                <h2
+                  className={`mt-1.5 font-display text-3xl font-extrabold ${
+                    room.winnerTeam === 'red'
+                      ? 'text-rose-400'
+                      : room.winnerTeam === 'blue'
+                        ? 'text-blue-400'
+                        : 'text-white'
+                  }`}
+                >
                   {room.winnerName} の勝利！
                 </h2>
+                {room.gameMode === 'team' && (
+                  <div className="mt-2 inline-flex items-center gap-3 px-4 py-1.5 rounded-lg bg-[#100d1b] border border-white/10 text-sm font-mono-tabular font-extrabold">
+                    <span className="text-rose-400">RED {room.teamScores.red}</span>
+                    <span className="text-slate-500">-</span>
+                    <span className="text-blue-400">{room.teamScores.blue} BLUE</span>
+                  </div>
+                )}
 
                 <div className="mt-4 bg-[#100d1b] border border-white/10 rounded-xl p-3 flex flex-col gap-1.5">
                   {sortedPlayers.map((p, idx) => (

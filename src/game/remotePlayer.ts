@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import type { PlayerMatchState, WeaponId } from './types';
 
-function createNameplateTexture(name: string, color: string, hp: number): THREE.CanvasTexture {
+export type TeamRelation = 'ally' | 'enemy' | null;
+
+function createNameplateTexture(
+  name: string,
+  color: string,
+  hp: number,
+  relation: TeamRelation = null
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 72;
@@ -9,23 +16,37 @@ function createNameplateTexture(name: string, color: string, hp: number): THREE.
 
   ctx.clearRect(0, 0, 256, 72);
 
-  ctx.fillStyle = 'rgba(12, 14, 20, 0.82)';
-  ctx.fillRect(16, 6, 224, 58);
-  ctx.strokeStyle = color;
+  ctx.fillStyle = 'rgba(12, 14, 20, 0.84)';
+  ctx.fillRect(10, 6, 236, 58);
+  ctx.strokeStyle = relation === 'ally' ? '#22d3ee' : color;
   ctx.lineWidth = 3;
-  ctx.strokeRect(16, 6, 224, 58);
+  ctx.strokeRect(10, 6, 236, 58);
 
-  ctx.font = 'bold 23px "Plus Jakarta Sans", sans-serif';
+  const label =
+    relation === 'ally'
+      ? `[味方] ${name.slice(0, 11)}`
+      : relation === 'enemy'
+        ? `[敵] ${name.slice(0, 12)}`
+        : name.slice(0, 14);
+
+  ctx.font = 'bold 21px "Plus Jakarta Sans", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillText(name.slice(0, 14), 128, 34);
+  ctx.fillStyle = relation === 'ally' ? '#67e8f9' : '#f8fafc';
+  ctx.fillText(label, 128, 33);
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-  ctx.fillRect(28, 44, 200, 10);
+  ctx.fillRect(24, 44, 208, 10);
 
   const hpFrac = Math.max(0, Math.min(1, hp / 100));
-  ctx.fillStyle = hpFrac > 0.5 ? '#34d399' : hpFrac > 0.25 ? '#fbbf24' : '#f43f5e';
-  ctx.fillRect(28, 44, Math.round(200 * hpFrac), 10);
+  ctx.fillStyle =
+    relation === 'ally'
+      ? '#38bdf8'
+      : hpFrac > 0.5
+        ? '#34d399'
+        : hpFrac > 0.25
+          ? '#fbbf24'
+          : '#f43f5e';
+  ctx.fillRect(24, 44, Math.round(208 * hpFrac), 10);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -264,11 +285,11 @@ export class RemotePlayerAvatar {
   private alive = true;
   private hitFlashTimer = 0;
   private shirtMat: THREE.MeshStandardMaterial;
-  private accentColorHex: number;
+  private lastShirtColor: string;
 
-  constructor(state: PlayerMatchState) {
+  constructor(state: PlayerMatchState, relation: TeamRelation = null) {
     this.id = state.id;
-    this.accentColorHex = new THREE.Color(state.color).getHex();
+    this.lastShirtColor = state.color;
 
     this.root = new THREE.Group();
     this.root.position.set(state.x, state.y, state.z);
@@ -438,8 +459,8 @@ export class RemotePlayerAvatar {
     this.setWeapon(state.weaponId);
 
     // 7. Nameplate + HP Bar above Roblox head
-    this.nameplateTex = createNameplateTexture(state.name, state.color, state.hp);
-    this.lastLabelKey = `${state.name}|${state.color}|${state.hp}`;
+    this.nameplateTex = createNameplateTexture(state.name, state.color, state.hp, relation);
+    this.lastLabelKey = `${state.name}|${state.color}|${Math.ceil(state.hp)}|${relation ?? 'none'}`;
     const spriteMat = new THREE.SpriteMaterial({
       map: this.nameplateTex,
       transparent: true,
@@ -448,10 +469,10 @@ export class RemotePlayerAvatar {
     });
     this.nameplateSprite = new THREE.Sprite(spriteMat);
     this.nameplateSprite.position.set(0, 2.15, 0);
-    this.nameplateSprite.scale.set(1.22, 0.34, 1);
+    this.nameplateSprite.scale.set(1.26, 0.36, 1);
     this.bodyPivot.add(this.nameplateSprite);
 
-    this.applyState(state, true);
+    this.applyState(state, true, relation);
   }
 
   public setWeapon(weaponId: WeaponId): void {
@@ -470,7 +491,11 @@ export class RemotePlayerAvatar {
     this.muzzleFlash.position.copy(this.currentGun.muzzleTip.position);
   }
 
-  public applyState(state: PlayerMatchState, snap = false): void {
+  public applyState(
+    state: PlayerMatchState,
+    snap = false,
+    relation: TeamRelation = null
+  ): void {
     this.targetPos.set(state.x, state.y, state.z);
     this.targetYaw = state.yaw;
     this.targetPitch = state.pitch;
@@ -484,12 +509,21 @@ export class RemotePlayerAvatar {
       this.upperAimPivot.rotation.x = this.targetPitch;
     }
 
+    if (state.color !== this.lastShirtColor) {
+      this.lastShirtColor = state.color;
+      const newTorso = createRobloxTorsoTexture(state.color);
+      this.shirtMat.map = newTorso;
+      this.shirtMat.needsUpdate = true;
+      this.torsoTex.dispose();
+      this.torsoTex = newTorso;
+    }
+
     this.setWeapon(state.weaponId);
 
-    const key = `${state.name}|${state.color}|${Math.ceil(state.hp)}`;
+    const key = `${state.name}|${state.color}|${Math.ceil(state.hp)}|${relation ?? 'none'}`;
     if (key !== this.lastLabelKey) {
       this.lastLabelKey = key;
-      const newTex = createNameplateTexture(state.name, state.color, state.hp);
+      const newTex = createNameplateTexture(state.name, state.color, state.hp, relation);
       (this.nameplateSprite.material as THREE.SpriteMaterial).map = newTex;
       (this.nameplateSprite.material as THREE.SpriteMaterial).needsUpdate = true;
       this.nameplateTex.dispose();
